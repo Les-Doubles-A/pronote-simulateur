@@ -485,93 +485,184 @@
     }
   }
 
-  function parsePronoteDOM() {
+  // --- Défilement automatique de "Par matière" pour scanner toutes les notes ---
+  let notesScanning = false;
+
+  function findScrollContainer(startEl) {
+    let el = startEl;
+    while (el && el !== document.body && el !== document.documentElement) {
+      const oy = window.getComputedStyle(el).overflowY;
+      if ((oy === "auto" || oy === "scroll" || oy === "overlay") && el.scrollHeight > el.clientHeight + 4) {
+        return el;
+      }
+      el = el.parentElement;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+
+  const waitFrames = (ms = 180) =>
+    new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, ms)));
+
+  // Lit les lignes actuellement rendues et les fusionne dans `state` (dédoublonnage par clé)
+  function collectVisibleRows(grid, state) {
+    grid.querySelectorAll('[role="treeitem"]').forEach((item) => {
+      if (item.closest(".pn-simulated-dom-node")) return;
+      const level = item.getAttribute("aria-level");
+
+      if (level === "1") {
+        const titleEl = item.querySelector(".zone-principale .ie-titre-gros");
+        const avgEl = item.querySelector(".zone-complementaire .ie-titre-gros");
+        const name = titleEl ? titleEl.textContent.trim() : `Matière ${state.subjects.length}`;
+
+        let subj = state.byName.get(name);
+        if (avgEl && !avgEl.hasAttribute("data-orig-avg")) {
+          avgEl.setAttribute("data-orig-avg", subj ? subj.origAvgText : avgEl.textContent.trim());
+        }
+
+        if (!subj) {
+          const colorEl = item.querySelector(".ie-line-color");
+          const origAvgText = avgEl ? avgEl.getAttribute("data-orig-avg") : "";
+          const origAvg = parseFrFloat(origAvgText);
+          const coef = extractCoefFromItem(item);
+          subj = {
+            id: `subj_${state.subjects.length}`,
+            name,
+            color: colorEl ? colorEl.style.getPropertyValue("--color-line").trim() || "#008673" : "#008673",
+            subjectCoef: coef.coef,
+            subjectCoefRaw: coef.coefRaw,
+            origAvg,
+            origAvgText,
+            currentAvg: origAvg,
+            domRow: null,
+            domAvgEl: null,
+            calcMode: "over20",
+            isSimulatedSubject: false,
+            grades: [],
+            _keys: new Set(),
+          };
+          state.subjects.push(subj);
+          state.byName.set(name, subj);
+        }
+        subj.domRow = item.closest(".liste_celluleGrid");
+        subj.domAvgEl = avgEl;
+        state.current = subj;
+      } else if (level === "2" && state.current) {
+        const titleEl = item.querySelector(".zone-principale .ie_ellipsis");
+        const timeEl = item.querySelector("time.date-contain");
+        const noteEl = item.querySelector(".zone-complementaire .note-devoir");
+        const parsedNote = extractGradeAndScale(noteEl);
+        if (!parsedNote || parsedNote.isNonNumeric) return;
+
+        const subj = state.current;
+        const title = titleEl ? titleEl.textContent.trim() : "Devoir";
+        const dateLabel = timeEl ? timeEl.textContent.trim() : "Devoir";
+        const dtAttr = timeEl ? timeEl.getAttribute("datetime") : "";
+        const key = `${title}|${dtAttr || dateLabel}|${parsedNote.value}|${parsedNote.scale}`;
+        if (subj._keys.has(key)) return;
+        subj._keys.add(key);
+
+        const coef = extractCoefFromItem(item);
+        subj.grades.push({
+          id: `g_${subj.id}_${subj.grades.length}`,
+          title,
+          dateLabel,
+          sortOrder: dateAttrToSortKey(dtAttr, state.seq++),
+          value: parsedNote.value,
+          scale: parsedNote.scale,
+          coef: coef.coef,
+          coefRaw: coef.coefRaw,
+          isSimulated: false,
+        });
+      }
+    });
+  }
+
+  // Après le scan, retrouve les nœuds DOM actuellement rendus pour chaque matière
+  function rebindSubjectDom() {
+    const grid = document.querySelector('.ListeDernieresNotes [role="tree"]');
+    if (!grid) return;
+    const byName = new Map();
+    grid.querySelectorAll('[role="treeitem"][aria-level="1"]').forEach((item) => {
+      if (item.closest(".pn-simulated-dom-node")) return;
+      const titleEl = item.querySelector(".zone-principale .ie-titre-gros");
+      if (titleEl) byName.set(titleEl.textContent.trim(), item);
+    });
+    subjectsData.forEach((subj) => {
+      if (subj.isSimulatedSubject) return;
+      if (subj.domAvgEl && document.body.contains(subj.domAvgEl)) return;
+      const item = byName.get(subj.name);
+      if (!item) return;
+      subj.domRow = item.closest(".liste_celluleGrid");
+      subj.domAvgEl = item.querySelector(".zone-complementaire .ie-titre-gros");
+      if (subj.domAvgEl && !subj.domAvgEl.hasAttribute("data-orig-avg")) {
+        subj.domAvgEl.setAttribute("data-orig-avg", subj.origAvgText || subj.domAvgEl.textContent.trim());
+      }
+    });
+  }
+
+  function notesNeedScan() {
+    if (notesScanning) return false;
+    const real = subjectsData.filter((s) => !s.isSimulatedSubject);
+    if (real.length === 0) return true;
+    rebindSubjectDom();
+    return !real.some((s) => s.domAvgEl && document.body.contains(s.domAvgEl));
+  }
+
+  function setNotesScanStatus(text) {
+    const el = document.getElementById("pn-sim-scan-status");
+    if (!el) return;
+    el.textContent = text;
+    el.style.display = text ? "block" : "none";
+  }
+
+  async function parsePronoteDOM() {
     const grid = document.querySelector('.ListeDernieresNotes [role="tree"]');
     if (!grid) {
       subjectsData = [];
       return false;
     }
+    if (notesScanning) return false;
+    notesScanning = true;
+    setNotesScanStatus("Scan des notes en cours…");
 
-    grid.querySelectorAll(".pn-simulated-dom-node").forEach((n) => n.remove());
+    const state = { subjects: [], byName: new Map(), current: null, seq: 0 };
+    const scroller = findScrollContainer(grid);
+    const originalTop = scroller.scrollTop;
 
-    const items = grid.querySelectorAll('[role="treeitem"]');
-    const parsedSubjects = [];
-    let currentSubject = null;
+    try {
+      grid.querySelectorAll(".pn-simulated-dom-node").forEach((n) => n.remove());
 
-    items.forEach((item, idx) => {
-      if (item.closest(".pn-simulated-dom-node")) return;
+      scroller.scrollTop = 0;
+      await waitFrames(250);
+      collectVisibleRows(grid, state);
 
-      const level = item.getAttribute("aria-level");
-      const wrapperCell = item.closest(".liste_celluleGrid");
-
-      if (level === "1") {
-        const titleEl = item.querySelector(".zone-principale .ie-titre-gros");
-        const avgEl = item.querySelector(".zone-complementaire .ie-titre-gros");
-        const colorEl = item.querySelector(".ie-line-color");
-        const name = titleEl ? titleEl.textContent.trim() : `Matière ${idx}`;
-
-        if (avgEl && !avgEl.hasAttribute("data-orig-avg")) {
-          avgEl.setAttribute("data-orig-avg", avgEl.textContent.trim());
-        }
-        const origAvgTxt = avgEl ? avgEl.getAttribute("data-orig-avg") : "";
-        const origAvg = parseFrFloat(origAvgTxt);
-
-        const color = colorEl
-          ? colorEl.style.getPropertyValue("--color-line").trim() || "#008673"
-          : "#008673";
-        const parsedSubjCoef = extractCoefFromItem(item);
-
-        currentSubject = {
-          id: `subj_${parsedSubjects.length}`,
-          name,
-          color,
-          subjectCoef: parsedSubjCoef.coef,
-          subjectCoefRaw: parsedSubjCoef.coefRaw,
-          origAvg,
-          currentAvg: origAvg,
-          domRow: wrapperCell,
-          domAvgEl: avgEl,
-          calcMode: "over20",
-          isSimulatedSubject: false,
-          grades: [],
-        };
-        parsedSubjects.push(currentSubject);
-      } else if (level === "2" && currentSubject) {
-        const titleEl = item.querySelector(".zone-principale .ie_ellipsis");
-        const timeEl = item.querySelector("time.date-contain");
-        const noteEl = item.querySelector(".zone-complementaire .note-devoir");
-        const parsedNote = extractGradeAndScale(noteEl);
-
-        if (parsedNote && !parsedNote.isNonNumeric) {
-          const dateLabel = timeEl ? timeEl.textContent.trim() : "Devoir";
-          const dtAttr = timeEl ? timeEl.getAttribute("datetime") : "";
-          const parsedGradeCoef = extractCoefFromItem(item);
-
-          currentSubject.grades.push({
-            id: `g_${currentSubject.id}_${currentSubject.grades.length}`,
-            title: titleEl ? titleEl.textContent.trim() : "Devoir",
-            dateLabel,
-            sortOrder: dateAttrToSortKey(dtAttr, idx),
-            value: parsedNote.value,
-            scale: parsedNote.scale,
-            coef: parsedGradeCoef.coef,
-            coefRaw: parsedGradeCoef.coefRaw,
-            isSimulated: false,
-          });
-        }
+      let guard = 0;
+      while (guard++ < 300) {
+        const step = Math.max(80, Math.floor(scroller.clientHeight * 0.6));
+        const before = scroller.scrollTop;
+        scroller.scrollTop = before + step;
+        await waitFrames();
+        collectVisibleRows(grid, state);
+        const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2;
+        if (atBottom || scroller.scrollTop === before) break;
       }
-    });
+      await waitFrames();
+      collectVisibleRows(grid, state);
+    } finally {
+      scroller.scrollTop = originalTop;
+      await waitFrames(250);
+      notesScanning = false;
+      setNotesScanStatus("");
+    }
+
+    state.subjects.forEach((s) => delete s._keys);
+    const parsedSubjects = state.subjects;
 
     parsedSubjects.forEach((subj) => {
       if (subj.grades.length === 0 || isNaN(subj.origAvg)) return;
       const avg20 = calcSubjectAverage(subj.grades, "over20");
       const avgPts = calcSubjectAverage(subj.grades, "points");
-
-      if (Math.abs(avgPts - subj.origAvg) < Math.abs(avg20 - subj.origAvg)) {
-        subj.calcMode = "points";
-      } else {
-        subj.calcMode = "over20";
-      }
+      subj.calcMode = Math.abs(avgPts - subj.origAvg) < Math.abs(avg20 - subj.origAvg) ? "points" : "over20";
     });
 
     const globalSpan = getGlobalAverageSpan();
@@ -583,10 +674,12 @@
     }
 
     subjectsData = parsedSubjects;
+    rebindSubjectDom();
     return true;
   }
 
   function recalculateAll() {
+    if (!notesScanning) rebindSubjectDom();
     let totalWeightedSubj = 0;
     let totalSubjCoef = 0;
 
@@ -1439,10 +1532,11 @@
 
     if (forceRefreshData || (pageChanged && isOpen)) {
       if (activeMode === "notes") {
-        if (subjectsData.length === 0 || !document.body.contains(subjectsData[0]?.domRow)) {
-          parsePronoteDOM();
+        if (notesNeedScan()) {
+          parsePronoteDOM().then(() => recalculateAll());
+        } else {
+          recalculateAll();
         }
-        recalculateAll();
       } else if (activeMode === "devoirs") {
         parsePronoteHomeworkDOM();
         renderHomeworkList();
@@ -1457,6 +1551,7 @@
     const scheduleCheck = () => {
       if (fgObserverTimer) clearTimeout(fgObserverTimer);
       fgObserverTimer = setTimeout(() => {
+        if (notesScanning) return;
         syncWithForegroundPage(false);
       }, 350);
     };
@@ -1547,6 +1642,8 @@
               <span id="pn-sim-global-diff"></span>
             </div>
           </div>
+
+          <div id="pn-sim-scan-status" style="display:none;background:#e0f2fe;color:#075985;padding:8px;border-radius:6px;font-size:12px;"></div>
 
           <div id="pn-sim-warning" style="display:none;background:#fff3cd;color:#856404;padding:8px;border-radius:6px;font-size:12px;">
             Ouvrez l'onglet <b>Mes notes (Mis calificaciones)</b> en affichage <b>Par matière (Por asignatura)</b> puis cliquez sur <b>Relire / Reset</b>.
@@ -1742,10 +1839,11 @@
         applyActiveModeUI();
 
         if (mode === "notes") {
-          if (subjectsData.length === 0 || !document.body.contains(subjectsData[0]?.domRow)) {
-            parsePronoteDOM();
+          if (notesNeedScan()) {
+            parsePronoteDOM().then(() => recalculateAll());
+          } else {
+            recalculateAll();
           }
-          recalculateAll();
         } else if (mode === "devoirs") {
           parsePronoteHomeworkDOM();
           renderHomeworkList();
@@ -1886,7 +1984,7 @@
       panel.querySelector('[data-tab="tab-notes"]').click();
     });
 
-    document.getElementById("pn-sim-reset").addEventListener("click", () => {
+    document.getElementById("pn-sim-reset").addEventListener("click", async () => {
       subjectsData.forEach((s) => {
         if (s.domAvgEl && s.domAvgEl.hasAttribute("data-orig-avg")) {
           s.domAvgEl.textContent = s.domAvgEl.getAttribute("data-orig-avg");
@@ -1897,7 +1995,7 @@
       if (globalSpan && globalSpan.hasAttribute("data-orig-global")) {
         globalSpan.textContent = globalSpan.getAttribute("data-orig-global");
       }
-      parsePronoteDOM();
+      await parsePronoteDOM();
       recalculateAll();
     });
 
