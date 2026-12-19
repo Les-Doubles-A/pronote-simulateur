@@ -11,7 +11,7 @@ Extension navigateur (Manifest V3) adaptative qui s'ajuste automatiquement à la
 <!-- installeur-release -->
 ## Installation
 
-Téléchargez **`pronote-simulateur-Setup-2.0.2.exe`** depuis la [dernière release](https://github.com/Les-Doubles-A/pronote-simulateur/releases/latest), puis lancez-le.
+Téléchargez **`pronote-simulateur-Setup-2.1.0.exe`** depuis la [dernière release](https://github.com/Les-Doubles-A/pronote-simulateur/releases/latest), puis lancez-le.
 
 L'installeur copie l'extension dans `%LOCALAPPDATA%\Programs\pronote-simulateur\extension` puis affiche la marche à suivre :
 
@@ -38,6 +38,16 @@ L'installeur n'est pas signé : si Windows SmartScreen s'affiche, cliquez sur «
 1. Ouvrez **LM Studio**, chargez un modèle local et démarrez le **Local Server** (port `1234` par défaut).
 2. Sur PRONOTE, ouvrez **Cahier de textes → Travail à faire** : le bouton passe automatiquement en **📚 Devoirs IA**.
 3. Cliquez sur **✨ Analyser & Résumer les devoirs** (ou configurez l'URL/modèle via **⚙️ Config**).
+
+## Nouveautés de la 2.1.0
+
+- **Scan complet des notes** : la page *Notes > Par matière* est parcourue de haut en bas automatiquement pour lire toutes les notes, même hors écran.
+- **Réponse IA en streaming** : plus de coupure après 30 s (limite des service workers MV3), le texte s'affiche au fil de l'eau ; les blocs `<think>` des modèles à raisonnement sont masqués ; les réponses tronquées sont signalées.
+- **Moyennes réelles préservées** : la moyenne PRONOTE n'est plus écrasée tant que rien n'est simulé ; l'écart éventuel de coefficients est calibré, seul l'effet des simulations est appliqué.
+- **Devoirs** : le nettoyage ne supprime plus le mot « fait » dans les consignes, détection « fait » plus stricte, nombre de devoirs masqués indiqué, plus de lecture de toute la page en repli.
+- Retrait de l'accès `file:///*`, tri chronologique robuste (AAAA-MM-JJ, JJ/MM/AAAA), validation stricte des coefficients.
+
+> L'extension ne s'active que sur `*.index-education.net`. Si l'établissement héberge PRONOTE sur son propre domaine, ajoutez-le dans `matches` du `manifest.json`.
 
 ### Recréer l'installeur
 

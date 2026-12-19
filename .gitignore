@@ -11,3 +11,4 @@ __pycache__/
 .kotlin/
 build/
 .claude/settings.local.json
+desktop.ini
